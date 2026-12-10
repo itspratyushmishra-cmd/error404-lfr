@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Error 404 Windows Companion</title>
+<style>
+  :root { --bg:#0d1117; --card:#161b22; --bd:#30363d; --txt:#e6edf3; --mut:#8b949e; --cy:#39c5cf; --gr:#3fb950; --rd:#f85149; --am:#d29922; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--bg); color:var(--txt); font-family:Consolas,monospace; display:flex; flex-direction:column; height:100vh; overflow:hidden; }
+  .bar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:8px 12px; background:var(--card); border-bottom:1px solid var(--bd); font-size:12px; }
+  .pill { padding:4px 8px; border-radius:6px; border:1px solid var(--bd); background:#0b0f14; }
+  .pill.ok { border-color:var(--gr); color:var(--gr); }
+  .pill.warn { border-color:var(--am); color:var(--am); }
+  input, select, button { background:#0b0f14; color:var(--txt); border:1px solid var(--bd); border-radius:6px; padding:5px 9px; font-family:inherit; font-size:12px; }
+  button { cursor:pointer; }
+  button:hover { border-color:var(--cy); }
+  button.on { background:#0f3238; border-color:var(--cy); color:var(--cy); font-weight:700; }
+  .logbox { height:105px; overflow-y:auto; background:#090c10; border-bottom:1px solid var(--bd); padding:6px 12px; font-size:11px; color:var(--mut); display:none; white-space:pre-wrap; }
+  .logbox.open { display:block; }
+  iframe { flex:1; width:100%; border:none; background:var(--bg); }
+</style>
+</head>
+<body>
+  <div class="bar">
+    <strong style="color:var(--cy);">ERROR 404 WIN</strong>
+    <input id="inpUrl" size="28" value="http://127.0.0.1:5000" placeholder="http://192.168.x.x:5000" />
+    <button id="btnConnect" class="on">Connect</button>
+    <span id="pBackend" class="pill">Backend: ...</span>
+    <button id="btnMode">Mode: Backend</button>
+    <button id="btnHotspot">Hotspot: OFF</button>
+    <span id="pHotspot" class="pill">Hotspot: ...</span>
+    <button id="btnTcp">Local TCP :65432: OFF</button>
+    <span id="pEsp" class="pill">ESP: Waiting</span>
+    <select id="selPort"><option value="">Auto COM</option></select>
+    <button id="btnFlash" class="on">⚡ Flash Active .ino</button>
+    <button id="btnLogs">Logs</button>
+  </div>
+  <div id="logBox" class="logbox"></div>
+  <iframe id="webFrame" src="about:blank" allow="camera; microphone; clipboard-read; clipboard-write"></iframe>
+
+  <script>
+    let lastState = null;
+    let loadedUrl = "";
+    let booted = false;
+    const $ = id => document.getElementById(id);
+
+    function normUrl(raw) {
+      let u = (raw || "").trim().replace(/\/+$/, "");
+      if (!u) return "http://127.0.0.1:5000";
+      if (!/^https?:\/\//i.test(u)) u = "http://" + u;
+      return u;
+    }
+
+    function appendLocalLog(msg) {
+      const box = $("logBox");
+      box.classList.add("open");
+      box.textContent += (box.textContent ? "\n" : "") + msg;
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function loadFrame(url) {
+      loadedUrl = url;
+      $("webFrame").src = url + "/?t=" + Date.now();
+    }
+
+    async function refresh() {
+      if (!window.pywebview || !window.pywebview.api) return;
+      try {
+        const st = await window.pywebview.api.get_state();
+        lastState = st;
+        const b = st.bridge, h = st.hotspot;
+        if (document.activeElement !== $("inpUrl") && b.backend_url) $("inpUrl").value = b.backend_url;
+        if (b.backend_url && !loadedUrl) loadFrame(b.backend_url);
+
+        $("pBackend").textContent = b.backend_connected ? "Backend: OK" : "Backend: Offline";
+        $("pBackend").className = b.backend_connected ? "pill ok" : "pill warn";
+
+        const isComp = b.tcp_mode === "companion";
+        $("btnMode").textContent = isComp ? "Mode: Companion" : "Mode: Backend";
+        $("btnMode").classList.toggle("on", isComp);
+
+        $("btnHotspot").textContent = h.active ? "Hotspot: ON" : "Hotspot: OFF";
+        $("btnHotspot").classList.toggle("on", Boolean(h.active));
+        $("pHotspot").textContent = h.active ? `${h.ssid || "Hotspot"} | ${h.ip || "192.168.137.1"}:65432` : `Hotspot: ${h.state || "OFF"}`;
+
+        $("btnTcp").textContent = b.tcp_running ? "Local TCP :65432: ON" : "Local TCP :65432: OFF";
+        $("btnTcp").classList.toggle("on", Boolean(b.tcp_running));
+
+        $("pEsp").textContent = b.esp_connected ? `ESP: ${b.esp_ip} (${b.lines_sent})` : "ESP: Waiting";
+        $("pEsp").className = b.esp_connected ? "pill ok" : "pill";
+
+        const sel = $("selPort");
+        const cur = sel.value;
+        sel.innerHTML = '<option value="">Auto COM</option>' +
+          (st.ports || []).map(p => `<option value="${p.port}">${p.port} — ${p.description}</option>`).join("");
+        sel.value = cur;
+
+        if (st.logs && st.logs.length) {
+          $("logBox").textContent = st.logs.join("\n");
+          $("logBox").scrollTop = $("logBox").scrollHeight;
+        }
+      } catch (err) {
+        appendLocalLog("[UI ERROR] " + err);
+      }
+    }
+
+    async function doConnect() {
+      const target = normUrl($("inpUrl").value);
+      $("inpUrl").value = target;
+      $("pBackend").textContent = "Connecting...";
+      $("pBackend").className = "pill warn";
+      loadFrame(target);
+      if (window.pywebview && window.pywebview.api) {
+        try {
+          await window.pywebview.api.set_backend(target);
+          await refresh();
+        } catch (err) {
+          appendLocalLog("[CONNECT ERROR] " + err);
+        }
+      } else {
+        appendLocalLog("[WARN] pywebview JS bridge not ready yet; loaded iframe directly.");
+      }
+    }
+
+    $("btnConnect").onclick = doConnect;
+    $("inpUrl").addEventListener("keydown", (e) => { if (e.key === "Enter") doConnect(); });
+
+    $("btnMode").onclick = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const next = (lastState && lastState.bridge.tcp_mode === "companion") ? "backend" : "companion";
+      await window.pywebview.api.toggle_tcp_mode(next);
+      refresh();
+    };
+    $("btnHotspot").onclick = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const enable = !(lastState && lastState.hotspot && lastState.hotspot.active);
+      const res = await window.pywebview.api.toggle_hotspot(enable);
+      if (!res.ok) await window.pywebview.api.open_hotspot_settings();
+      refresh();
+    };
+    $("btnTcp").onclick = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      const enable = !(lastState && lastState.bridge.tcp_running);
+      await window.pywebview.api.toggle_local_tcp(enable);
+      refresh();
+    };
+    $("btnFlash").onclick = async () => {
+      if (!window.pywebview || !window.pywebview.api) return;
+      $("logBox").classList.add("open");
+      await window.pywebview.api.flash_active_ino($("selPort").value);
+      refresh();
+    };
+    $("btnLogs").onclick = () => $("logBox").classList.toggle("open");
+
+    function boot() {
+      if (booted) return;
+      booted = true;
+      refresh();
+      setInterval(refresh, 1500);
+    }
+
+    if (window.pywebview && window.pywebview.api) {
+      boot();
+    } else {
+      window.addEventListener("pywebviewready", boot);
+      setTimeout(() => { if (window.pywebview && window.pywebview.api) boot(); }, 400);
+    }
+  </script>
+</body>
+</html>
